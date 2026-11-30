@@ -1,80 +1,61 @@
-const path = require('path');
-const fs = require('fs');
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+const sql = require('mssql');
+require('dotenv').config();
 
-const authType = (process.env.DB_AUTH_TYPE || 'windows').toLowerCase();
-const sql = authType === 'windows' ? require('mssql/msnodesqlv8') : require('mssql');
+const config = {
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  server: process.env.DB_SERVER,
+  database: process.env.DB_NAME,
+  port: parseInt(process.env.DB_PORT || '1433', 10),
+  options: {
+    encrypt: process.env.DB_ENCRYPT === 'true',
+    trustServerCertificate: true,
+  },
+};
 
-const buildDbConfig = () => {
-  const server = process.env.DB_SERVER || 'localhost';
-  const database = process.env.DB_NAME || 'ql_taphoa';
-  const driver = process.env.DB_DRIVER || 'ODBC Driver 17 for SQL Server';
-  const trustCert = process.env.DB_TRUST_SERVER_CERTIFICATE !== 'false';
+const poolPromise = new sql.ConnectionPool(config)
+  .connect()
+  .then((pool) => {
+    console.log('Da ket noi SQL Server thanh cong!');
+    return pool;
+  })
+  .catch((err) => {
+    console.error('Loi ket noi SQL Server:', err);
+    throw err;
+  });
 
-  if (authType === 'windows') {
-    return {
-      connectionString: `Driver={${driver}};Server=${server};Database=${database};Trusted_Connection=Yes;TrustServerCertificate=${trustCert ? 'Yes' : 'No'};`,
-    };
+const getPool = () => poolPromise;
+
+const query = async (sqlQuery, params = {}) => {
+  const pool = await poolPromise;
+  const request = pool.request();
+  if (Array.isArray(params)) {
+    params.forEach((p) => {
+      if (p && p.name !== undefined) {
+        p.type ? request.input(p.name, p.type, p.value) : request.input(p.name, p.value);
+      }
+    });
+  } else if (params && typeof params === 'object') {
+    Object.entries(params).forEach(([key, val]) => {
+      request.input(key, val);
+    });
   }
+  return request.query(sqlQuery);
+};
 
+const testConnection = async () => {
+  const pool = await poolPromise;
+  const result = await pool.request().query('SELECT DB_NAME() AS databaseName');
   return {
-    server,
-    database,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    options: {
-      encrypt: false,
-      trustServerCertificate: trustCert,
-    },
-    pool: {
-      max: 10,
-      min: 0,
-      idleTimeoutMillis: 30000,
-    },
+    databaseName: result.recordset[0]?.databaseName || process.env.DB_NAME,
+    server: process.env.DB_SERVER,
   };
 };
 
-let poolPromise = null;
-
-/**
- * Lấy hoặc khởi tạo Connection Pool dùng chung cho toàn bộ backend.
- */
-async function getPool() {
-  if (!poolPromise) {
-    const config = buildDbConfig();
-    const pool = new sql.ConnectionPool(config);
-    poolPromise = pool.connect().catch((err) => {
-      poolPromise = null;
-      throw err;
-    });
-  }
-  return poolPromise;
-}
-
-/**
- * Thực thi truy vấn T-SQL tham số hóa an toàn.
- */
-async function query(sqlText, params = {}) {
-  const pool = await getPool();
-  const request = pool.request();
-  for (const [key, value] of Object.entries(params)) {
-    request.input(key, value);
-  }
-  return request.query(sqlText);
-}
-
-/**
- * Kiểm tra kết nối tới SQL Server ql_taphoa.
- */
-async function testConnection() {
-  const result = await query('SELECT DB_NAME() AS databaseName, @@SERVERNAME AS serverName, GETDATE() AS serverTime');
-  return result.recordset[0];
-}
-
 module.exports = {
   sql,
+  poolPromise,
   getPool,
   query,
   testConnection,
-  authType,
 };
